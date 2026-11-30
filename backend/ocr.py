@@ -433,8 +433,6 @@ def _run_ocr_pipeline(image_bytes: bytes) -> OCRScanResult:
         relevant_ranges,
     )
 
-    # If the ingredients heading was not recognised, or no relevant
-    # tokens were identified, score all recognised alphanumeric words.
     if not ingredients_text or not relevant_tokens:
         relevant_tokens = [
             token for token in tokens
@@ -444,8 +442,6 @@ def _run_ocr_pipeline(image_bytes: bytes) -> OCRScanResult:
     scored = [token.confidence for token in relevant_tokens]
     mean_confidence = float(np.mean(scored)) if scored else 0.0
 
-    # Single source of truth for low confidence, so the boolean, the word
-    # list and the ingredient list can never disagree.
     low_conf_words = [
         token.word for token in relevant_tokens if token.is_low_conf
     ]
@@ -468,8 +464,6 @@ def _run_ocr_pipeline(image_bytes: bytes) -> OCRScanResult:
     if mean_confidence < MEAN_CONF_THRESHOLD:
         result.reason = REASON_LOW_CONFIDENCE
 
-    # An empty ingredient list must never become a successful scan,
-    # otherwise the classifier could return a false "Safe".
     elif not ingredients:
         result.reason = REASON_NO_INGREDIENTS
 
@@ -491,12 +485,12 @@ def run_ocr(image_bytes: bytes) -> OCRScanResult:
     try:
         return _run_ocr_pipeline(image_bytes)
 
-    # Order matters: go from specific to general.
+    # from specific to general.
     except pytesseract.TesseractNotFoundError:
         return OCRScanResult(success=False, reason=REASON_TESSERACT_MISSING)
 
     except RuntimeError:
-        # Covers pytesseract.TesseractError, which is a RuntimeError subclass.
+        # Covers pytesseract.TesseractError - a RuntimeError subclass.
         return OCRScanResult(success=False, reason=REASON_ENGINE_ERROR)
 
     except (KeyError, ValueError, TypeError, IndexError):

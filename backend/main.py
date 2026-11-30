@@ -24,6 +24,10 @@ ERROR_MESSAGES = {
     "NO_TEXT_DETECTED": "No text was found. Make sure the label fills the photo.",
     "LOW_CONFIDENCE": "The text was hard to read. Try better lighting and fewer shadows.",
     "NO_INGREDIENTS_FOUND": "Couldn't find an ingredients list in that photo.",
+    "TESSERACT_NOT_FOUND": "The text reader isn't installed on this device. Please contact support.",
+    "OCR_ENGINE_ERROR": "The text reader ran into a problem. Please try again.",
+    "OCR_OUTPUT_INVALID": "The text reader gave an unexpected result. Please retake the photo.",
+    "OCR_UNEXPECTED_ERROR": "Something unexpected went wrong. Please try again.",
 }
 
 
