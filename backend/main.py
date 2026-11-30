@@ -62,8 +62,8 @@ def scan(file: UploadFile | None = File(None)):
     result = run_ocr(image_bytes)
 
     if not result.success:
-        code = result.reason or "UNKNOWN"
+        code = (result.reason or "UNKNOWN").split(":")[0]
         message = ERROR_MESSAGES.get(code, "Something went wrong reading that image.")
         return error_response(code, message, 422)
 
-    return asdict(result) 
+    return asdict(result)

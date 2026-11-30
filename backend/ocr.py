@@ -14,6 +14,14 @@ MEAN_CONF_THRESHOLD = 50.0
 WORD_CONF_THRESHOLD = 40.0
 TESSERACT_CONFIG = "--oem 3 --psm 6"
 
+# Failure reason codes
+REASON_TESSERACT_MISSING = "TESSERACT_NOT_FOUND"
+REASON_ENGINE_ERROR = "OCR_ENGINE_ERROR"
+REASON_BAD_OUTPUT = "OCR_OUTPUT_INVALID"
+REASON_UNEXPECTED = "OCR_UNEXPECTED_ERROR"
+REASON_NO_TEXT = "NO_TEXT_DETECTED"
+REASON_LOW_CONFIDENCE = "LOW_CONFIDENCE"
+REASON_NO_INGREDIENTS = "NO_INGREDIENTS_FOUND"
 
 # Matches an ingredients heading at the beginning of a line.
 # The colon is optional, but the line anchor prevents phrases such as
@@ -82,8 +90,11 @@ class OCRScanResult:
     ingredients: List[str] = field(default_factory=list)
     trace_statements: List[str] = field(default_factory=list)
     tokens: List[Token] = field(default_factory=list)
+#conf
     mean_confidence: float = 0.0
     has_low_conf: bool = False
+    low_conf_words: List[str] = field(default_factory=list)
+    low_conf_ingredients: List[str] = field(default_factory=list)
 
 
 ### TOKEN EXTRACTION ###
@@ -97,6 +108,14 @@ def extract_tokens(image: np.ndarray) -> List[Token]:
         config=TESSERACT_CONFIG,
         output_type=pytesseract.Output.DICT,
     )
+
+    required = ("text", "conf", "block_num", "par_num", "line_num")
+
+    if any(key not in data for key in required):
+        raise ValueError("Tesseract output is missing expected fields")
+
+    if len({len(data[key]) for key in required}) != 1:
+        raise ValueError("Tesseract output columns have mismatched lengths")
 
     tokens = []
 
@@ -353,11 +372,37 @@ def calculate_relevant_confidence(token_spans, relevant_ranges):
 
     return relevant_tokens
 
+### LOW-CONFIDENCE MAPPING ###
+
+def _word_set(text: str) -> set:
+    """Lower-case alphabetic words, so matching is by whole word."""
+    return set(re.findall(r"[a-z]+", text.lower()))
+
+
+def find_low_conf_ingredients(
+    ingredients: List[str],
+    low_conf_words: List[str],
+) -> List[str]:
+    """
+    Returns the ingredients containing at least one low-confidence word.
+
+    Whole-word matching is used, not substrings, so 'oil' does not
+    match 'boil'. Over-flagging is the safe direction here.
+    """
+
+    low_set = set()
+    for word in low_conf_words:
+        low_set |= _word_set(word)
+
+    return [
+        ingredient for ingredient in ingredients
+        if _word_set(ingredient) & low_set
+    ]
 
 ### MAIN OCR FUNCTION ###
 
-def run_ocr(image_bytes: bytes) -> OCRScanResult:
-    """Preprocesses an image, performs OCR and extracts ingredients."""
+def _run_ocr_pipeline(image_bytes: bytes) -> OCRScanResult:
+    """Actual OCR pipeline. May raise - run_ocr handles that."""
 
     prep = preprocess_image(image_bytes)
 
@@ -372,20 +417,17 @@ def run_ocr(image_bytes: bytes) -> OCRScanResult:
     if not tokens:
         return OCRScanResult(
             success=False,
-            reason="NO_TEXT_DETECTED",
+            reason=REASON_NO_TEXT,
         )
 
-    # Reconstruct text and retain the positions of individual tokens.
     raw_text, token_spans = build_text_with_spans(tokens)
 
-    # Extract ingredients, trace statements and their character ranges.
     ingredients_text, trace_statements, relevant_ranges = (
         parse_text_with_ranges(raw_text)
     )
 
     ingredients = split_ingredients(ingredients_text)
 
-    # Calculate confidence using relevant ingredient/trace text.
     relevant_tokens = calculate_relevant_confidence(
         token_spans,
         relevant_ranges,
@@ -400,14 +442,13 @@ def run_ocr(image_bytes: bytes) -> OCRScanResult:
         ]
 
     scored = [token.confidence for token in relevant_tokens]
+    mean_confidence = float(np.mean(scored)) if scored else 0.0
 
-    mean_confidence = (
-        float(np.mean(scored)) if scored else 0.0
-    )
-
-    has_low_conf = any(
-        token.is_low_conf for token in relevant_tokens
-    )
+    # Single source of truth for low confidence, so the boolean, the word
+    # list and the ingredient list can never disagree.
+    low_conf_words = [
+        token.word for token in relevant_tokens if token.is_low_conf
+    ]
 
     result = OCRScanResult(
         success=False,
@@ -416,24 +457,53 @@ def run_ocr(image_bytes: bytes) -> OCRScanResult:
         trace_statements=trace_statements,
         tokens=tokens,
         mean_confidence=mean_confidence,
-        has_low_conf=has_low_conf,
+        has_low_conf=bool(low_conf_words),
+        low_conf_words=low_conf_words,
+        low_conf_ingredients=find_low_conf_ingredients(
+            ingredients, low_conf_words
+        ),
     )
 
     # Reject scans with insufficient confidence.
     if mean_confidence < MEAN_CONF_THRESHOLD:
+        result.reason = REASON_LOW_CONFIDENCE
 
-        result.reason = "LOW_CONFIDENCE"
-
-    # Do not allow an empty ingredient list to produce a successful scan.
+    # An empty ingredient list must never become a successful scan,
+    # otherwise the classifier could return a false "Safe".
     elif not ingredients:
-
-        result.reason = "NO_INGREDIENTS_FOUND"
+        result.reason = REASON_NO_INGREDIENTS
 
     else:
-
         result.success = True
 
     return result
+
+
+def run_ocr(image_bytes: bytes) -> OCRScanResult:
+    """
+    Preprocesses an image, performs OCR and extracts ingredients.
+
+    Never raises. Every failure comes back as OCRScanResult(success=False)
+    with a reason code, mirroring preprocess_image. In a safety-critical
+    app a crash must not be able to turn into a false "Safe".
+    """
+
+    try:
+        return _run_ocr_pipeline(image_bytes)
+
+    # Order matters: go from specific to general.
+    except pytesseract.TesseractNotFoundError:
+        return OCRScanResult(success=False, reason=REASON_TESSERACT_MISSING)
+
+    except RuntimeError:
+        # Covers pytesseract.TesseractError, which is a RuntimeError subclass.
+        return OCRScanResult(success=False, reason=REASON_ENGINE_ERROR)
+
+    except (KeyError, ValueError, TypeError, IndexError):
+        return OCRScanResult(success=False, reason=REASON_BAD_OUTPUT)
+
+    except Exception:
+        return OCRScanResult(success=False, reason=REASON_UNEXPECTED)
 
 
 ### TESTING ###
@@ -449,15 +519,8 @@ if __name__ == "__main__":
         print(f"Mean confidence: {result.mean_confidence:.1f}")
         print(f"Low confidence words: {result.has_low_conf}")
         print(f"Ingredients: {result.ingredients}")
+        print(f"Low-confidence ingredients: {result.low_conf_ingredients}")
         print(f"Trace statements: {result.trace_statements}")
-
-        print("\nLow-confidence tokens:")
-
-        for token in result.tokens:
-            if token.is_low_conf:
-                print(
-                    f"{token.word}: {token.confidence:.1f}"
-                )
 
     except FileNotFoundError:
         print(f"Could not find {TEST_IMAGE}")
