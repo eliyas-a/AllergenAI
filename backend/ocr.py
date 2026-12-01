@@ -27,7 +27,7 @@ REASON_NO_INGREDIENTS = "NO_INGREDIENTS_FOUND"
 # The colon is optional, but the line anchor prevents phrases such as
 # "see ingredients in bold" from being mistaken for a heading.
 INGREDIENTS_PATTERN = re.compile(
-    r"^[ \t]*ingredients\b\s*:?\s*",
+    r"^[ \t]*[^\w\s]{0,3}[ \t]*ingredients\b\s*:?\s*",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -71,6 +71,18 @@ END_PATTERN = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
+# "Contains:" allergen declaration anywhere in the text
+CONTAINS_PATTERN = re.compile(r"\bcontains\s*:\s*([^.\n]*)", re.IGNORECASE)
+
+# Non-ingredient phrases that OCR may leave on the same line as the list.
+INLINE_END_PATTERN = re.compile(
+    r"\b(?:store\s+in|best\s+before|use\s+by|manufactured\s+by"
+    r"|keep\s+(?:in|refrigerated|cool|dry))\b",
+    re.IGNORECASE,
+)
+
+# Anything matching one of these ends the ingredients section.
+SECTION_END_PATTERNS = (END_PATTERN, INLINE_END_PATTERN, CONTAINS_PATTERN, TRACE_PATTERN)
 
 ### DATA CLASSES ###
 
@@ -87,14 +99,15 @@ class OCRScanResult:
     success: bool
     reason: Optional[str] = None
     raw_text: str = ""
-    ingredients: List[str] = field(default_factory=list)
+    ingredients_text: str = ""
     trace_statements: List[str] = field(default_factory=list)
+    contains_statements: List[str] = field(default_factory=list)
     tokens: List[Token] = field(default_factory=list)
-#conf
+
+    # confidence
     mean_confidence: float = 0.0
     has_low_conf: bool = False
     low_conf_words: List[str] = field(default_factory=list)
-    low_conf_ingredients: List[str] = field(default_factory=list)
 
 
 ### TOKEN EXTRACTION ###
@@ -181,170 +194,70 @@ def build_text_with_spans(tokens: List[Token]):
 
 def parse_text_with_ranges(text: str):
     """
-    Extracts the ingredients section and trace statements.
+    Finds the ingredients section, trace statements and "Contains:" lines.
 
-    Also returns character ranges identifying the relevant text,
-    allowing confidence calculations to exclude unrelated packaging text.
+    Returns raw strings only; splitting them into terms is parser.py's job.
+    Also returns character ranges so confidence only covers relevant text.
     """
 
     ingredients_text = ""
     trace_statements = []
+    contains_statements = []
     relevant_ranges = []
 
     header = INGREDIENTS_PATTERN.search(text)
 
     if header:
-
         start = header.end()
         end = len(text)
 
-        # Find the next section heading.
-        end_match = END_PATTERN.search(text, start)
+        # The section ends at whichever end marker comes first.
+        for pattern in SECTION_END_PATTERNS:
+            match = pattern.search(text, start)
+            if match:
+                end = min(end, match.start())
 
-        if end_match:
-            end = min(end, end_match.start())
+        section = text[start:end]
+        ingredients_text = section.strip()
 
-        # The ingredients section ends before the first trace statement.
-        trace_match = TRACE_PATTERN.search(text, start)
-
-        if trace_match:
-            end = min(end, trace_match.start())
-
-        ingredients_text = text[start:end].strip()
-
-        # Skip leading whitespace so the range matches the stripped text.
         if ingredients_text:
-            actual_start = start + len(text[start:end]) - len(
-                text[start:end].lstrip()
-            )
-
+            actual_start = start + len(section) - len(section.lstrip())
             relevant_ranges.append(
                 (actual_start, actual_start + len(ingredients_text))
             )
 
-    # Extract trace statements separately from the ingredients list.
     for match in TRACE_PATTERN.finditer(text):
-
-        statement = cut_at_section_end_of_trace(match.group(0))
+        statement = cut_at_section_end(match.group(0))
 
         if statement:
             trace_statements.append(statement)
+            relevant_ranges.append(
+                (match.start(), match.start() + len(statement))
+            )
 
-            # Locate the statement within the original reconstructed text.
-            statement_start = match.start()
-            statement_end = statement_start + len(statement)
+    for match in CONTAINS_PATTERN.finditer(text):
+        body = cut_at_section_end(match.group(1))
 
-            relevant_ranges.append((statement_start, statement_end))
+        if body:
+            contains_statements.append(body)
+            relevant_ranges.append(
+                (match.start(1), match.start(1) + len(body))
+            )
 
-    return ingredients_text, trace_statements, relevant_ranges
-
-
-def cut_at_section_end_of_trace(statement: str) -> str:
-    """Removes section headings accidentally included in a trace statement."""
-
-    match = END_PATTERN.search(statement)
-
-    if match:
-        statement = statement[:match.start()]
-
-    return statement.strip()
+    return ingredients_text, trace_statements, contains_statements, relevant_ranges
 
 
-### INGREDIENT SPLITTING ###
+def cut_at_section_end(statement: str) -> str:
+    """Cuts a statement at the first section heading or storage phrase."""
 
-def split_ingredients(ingredients_text: str) -> List[str]:
-    """
-    Splits ingredients into individual terms.
+    cut = len(statement)
 
-    Main ingredients and parenthetical sub-ingredients are retained
-    separately. For example:
+    for pattern in (END_PATTERN, INLINE_END_PATTERN, CONTAINS_PATTERN):
+        match = pattern.search(statement)
+        if match:
+            cut = min(cut, match.start())
 
-    Vegetable oil (palm oil, sunflower oil)
-
-    becomes:
-    ["vegetable oil", "palm oil", "sunflower oil"]
-    """
-
-    text = ingredients_text.replace("\n", " ")
-
-    # Remove percentages, e.g. "Sugar 12.5%".
-    text = re.sub(r"\d+(?:\.\d+)?\s*%", "", text)
-
-    # Some labels separate ingredients with bullets or semicolons, not commas.
-    text = re.sub(r"[•·●▪;]", ",", text)
-
-    def parse_level(value: str) -> List[str]:
-
-        main_parts = []
-        parenthetical_groups = []
-
-        current = []
-        group_buffer = []
-        bracket_stack = []
-
-        opening_brackets = "( [".replace(" ", "")
-        closing_brackets = ")]"
-
-        for char in value:
-
-            # An opening bracket starts a new parenthetical group.
-            if char in opening_brackets:
-
-                if not bracket_stack:
-                    group_buffer = []
-                else:
-                    group_buffer.append(char)
-
-                bracket_stack.append(char)
-
-            elif char in closing_brackets and bracket_stack:
-                bracket_stack.pop()
-
-                if not bracket_stack:
-                    parenthetical_groups.append(
-                        "".join(group_buffer)
-                    )
-                else:
-                    group_buffer.append(char)
-
-            elif bracket_stack:
-                group_buffer.append(char)
-
-            elif char in closing_brackets:
-                # Ignore unmatched closing brackets.
-                continue
-
-            elif char == ",":
-                main_parts.append("".join(current))
-                current = []
-
-            else:
-                current.append(char)
-
-        if current:
-            main_parts.append("".join(current))
-
-        # Preserve the contents of an unclosed parenthetical group.
-        if bracket_stack and group_buffer:
-            parenthetical_groups.append("".join(group_buffer))
-
-        ingredients = []
-
-        # Add the main ingredients.
-        for part in main_parts:
-
-            cleaned = part.strip(" .*-–—:;()[]").lower()
-
-            if cleaned:
-                ingredients.append(cleaned)
-
-        # Recursively extract sub-ingredients.
-        for group in parenthetical_groups:
-            ingredients.extend(parse_level(group))
-
-        return ingredients
-
-    return parse_level(text)
+    return statement[:cut].strip()
 
 
 ### CONFIDENCE CALCULATION ###
@@ -407,31 +320,20 @@ def _run_ocr_pipeline(image_bytes: bytes) -> OCRScanResult:
     prep = preprocess_image(image_bytes)
 
     if not prep.success:
-        return OCRScanResult(
-            success=False,
-            reason=prep.reason,
-        )
+        return OCRScanResult(success=False, reason=prep.reason)
 
     tokens = extract_tokens(prep.image)
 
     if not tokens:
-        return OCRScanResult(
-            success=False,
-            reason=REASON_NO_TEXT,
-        )
+        return OCRScanResult(success=False, reason=REASON_NO_TEXT)
 
     raw_text, token_spans = build_text_with_spans(tokens)
 
-    ingredients_text, trace_statements, relevant_ranges = (
+    ingredients_text, trace_statements, contains_statements, relevant_ranges = (
         parse_text_with_ranges(raw_text)
     )
 
-    ingredients = split_ingredients(ingredients_text)
-
-    relevant_tokens = calculate_relevant_confidence(
-        token_spans,
-        relevant_ranges,
-    )
+    relevant_tokens = calculate_relevant_confidence(token_spans, relevant_ranges)
 
     if not ingredients_text or not relevant_tokens:
         relevant_tokens = [
@@ -442,36 +344,28 @@ def _run_ocr_pipeline(image_bytes: bytes) -> OCRScanResult:
     scored = [token.confidence for token in relevant_tokens]
     mean_confidence = float(np.mean(scored)) if scored else 0.0
 
-    low_conf_words = [
-        token.word for token in relevant_tokens if token.is_low_conf
-    ]
+    low_conf_words = [t.word for t in relevant_tokens if t.is_low_conf]
 
     result = OCRScanResult(
         success=False,
         raw_text=raw_text,
-        ingredients=ingredients,
+        ingredients_text=ingredients_text,
         trace_statements=trace_statements,
+        contains_statements=contains_statements,
         tokens=tokens,
         mean_confidence=mean_confidence,
         has_low_conf=bool(low_conf_words),
         low_conf_words=low_conf_words,
-        low_conf_ingredients=find_low_conf_ingredients(
-            ingredients, low_conf_words
-        ),
     )
 
-    # Reject scans with insufficient confidence.
     if mean_confidence < MEAN_CONF_THRESHOLD:
         result.reason = REASON_LOW_CONFIDENCE
-
-    elif not ingredients:
+    elif not ingredients_text:
         result.reason = REASON_NO_INGREDIENTS
-
     else:
         result.success = True
 
     return result
-
 
 def run_ocr(image_bytes: bytes) -> OCRScanResult:
     """

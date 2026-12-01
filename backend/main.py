@@ -1,3 +1,6 @@
+from ocr import REASON_NO_INGREDIENTS
+from parser import parse_ocr_result, find_low_conf_ingredients
+
 import shutil
 from dataclasses import asdict
 from pathlib import Path
@@ -28,6 +31,7 @@ ERROR_MESSAGES = {
     "OCR_ENGINE_ERROR": "The text reader ran into a problem. Please try again.",
     "OCR_OUTPUT_INVALID": "The text reader gave an unexpected result. Please retake the photo.",
     "OCR_UNEXPECTED_ERROR": "Something unexpected went wrong. Please try again.",
+    "EMPTY_INPUT": "No image was received. Please choose a photo.",
 }
 
 
@@ -70,4 +74,26 @@ def scan(file: UploadFile | None = File(None)):
         message = ERROR_MESSAGES.get(code, "Something went wrong reading that image.")
         return error_response(code, message, 422)
 
-    return asdict(result)
+    parsed = parse_ocr_result(result)
+
+    # An empty term list must never reach the classifier as "no allergens".
+    if not parsed.ingredients:
+        return error_response(
+            REASON_NO_INGREDIENTS,
+            ERROR_MESSAGES[REASON_NO_INGREDIENTS],
+            422,
+        )
+
+    return {
+        "success": True,
+        "raw_text": result.raw_text,
+        "mean_confidence": result.mean_confidence,
+        "has_low_conf": result.has_low_conf,
+        "low_conf_words": result.low_conf_words,
+        "ingredients": parsed.ingredients,
+        "trace_terms": parsed.trace_terms,
+        "declared_terms": parsed.declared_terms,
+        "low_conf_ingredients": find_low_conf_ingredients(
+            parsed.ingredients, result.low_conf_words
+        ),
+    }
