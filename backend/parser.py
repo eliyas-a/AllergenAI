@@ -334,3 +334,23 @@ def parse_ocr_result(ocr_result) -> ParsedLabel:
         declared_terms=extract_declared_terms(ocr_result.contains_statements),
         trace_text=" ".join(s.strip() for s in ocr_result.trace_statements),
     )
+
+if __name__ == "__main__":
+
+    from ocr import run_ocr
+    from preprocessing import TEST_IMAGE
+
+    try:
+        with open(TEST_IMAGE, "rb") as f:
+            ocr_result = run_ocr(f.read())
+
+        print(f"OCR success: {ocr_result.success} ({ocr_result.reason})")
+        print(f"Mean confidence: {ocr_result.mean_confidence:.1f}")
+
+        parsed = parse_ocr_result(ocr_result)
+        print(f"Ingredients: {parsed.ingredients}")
+        print(f"Trace terms: {parsed.trace_terms}")
+        print(f"Declared terms: {parsed.declared_terms}")
+
+    except FileNotFoundError:
+        print(f"Could not find {TEST_IMAGE}")
