@@ -9,7 +9,6 @@ from typing import List
 MIN_TERM_LENGTH = 2
 
 # Longest run of words tried as one phrase when matching,
-# e.g. "cereals containing gluten" is 3 words.
 MAX_PHRASE_WORDS = 4
 
 # Whole fragments that carry no allergen information.
@@ -18,15 +17,13 @@ FILLER_WORDS = {"and", "or", "of", "the", "with", "other", "following"}
 OPENING_BRACKETS = "([{"
 CLOSING_BRACKETS = ")]}"
 
-# Separators between terms. "and/or" is listed before "/" so it matches first.
-# A full stop only counts as a separator when followed by space or the end.
+# Separators between terms
 SPLIT_PATTERN = re.compile(
     r"\s*(?:,|;|:|\band/or\b|\band\b|\bor\b|/|&|\.(?=\s|$))\s*",
     re.IGNORECASE,
 )
 
-# Lead-in phrases at the start of a trace statement. Removed repeatedly so
-# "may contain traces of nuts" loses both "may contain" and "traces of".
+# cuts lead-in phrases at the start of a trace statement
 TRACE_LEAD_IN_PATTERN = re.compile(
     r"^\s*(?:"
     r"may\s+(?:also\s+)?contains?"
@@ -40,13 +37,13 @@ TRACE_LEAD_IN_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-# Percentages, including comma decimals ("12,5%") and a space before the sign.fspl
+# Percentages, incl comma decimals ("12,5%") and space
 PERCENT_PATTERN = re.compile(r"\d+(?:[.,]\d+)?\s*%")
 
-# Brackets left empty once a percentage is removed, e.g. "Sugar (12%)".
+# Brackets left empty once a percentage is removed
 EMPTY_BRACKETS = re.compile(r"[(\[{]\s*[)\]}]")
 
-# A word split across two lines with a hyphen: "Sun-\nflower".
+# word split across two lines with a hyphen: "Sun-\nflower".
 HYPHEN_BREAK = re.compile(r"(?<=\w)-[ \t]*\n[ \t]*(?=\w)")
 
 BULLET_PATTERN = re.compile("[\u2022\u00b7\u25cf\u25aa\u25e6*\u00a2\u00ab\u00bb\u00b0|]|(?<=\\s)e(?=\\s)")
@@ -76,10 +73,7 @@ def fold_unicode(text: str) -> str:
 
 
 def normalise_term(term: str) -> str:
-    """
-    Lower-cases a term, removes percentages and punctuation, and collapses
-    whitespace. Returns "" if nothing meaningful is left.
-    """
+    """ Lower-cases a term, removes percentages and punctuation, collapses whitespace """
 
     term = fold_unicode(term).lower()
 
@@ -123,10 +117,7 @@ def remove_duplicates(terms: List[str]) -> List[str]:
 ### INGREDIENTS ###
 
 def prepare_text(text: str) -> str:
-    """
-    Text-level repairs, done before any splitting.
-    Order matters: hyphen breaks need the newlines, so they go first.
-    """
+    """ Text-level repairs before splitting """
 
     text = fold_unicode(text)
     text = HYPHEN_BREAK.sub("", text)
@@ -140,12 +131,10 @@ def prepare_text(text: str) -> str:
 
 def split_brackets(text: str) -> List[str]:
     """
-    Returns the top-level comma-separated fragments, followed by the
-    contents of every bracket group (recursively).
+    Returns top-level comma-separated fragments, then every bracket group
 
-    "Oil (palm, sunflower)" gives ["Oil ", "palm", " sunflower"].
-    Stray closing brackets are ignored and an unclosed group keeps its
-    contents, so one misread bracket cannot hide an ingredient.
+    e.g.
+    "Oil (palm, sunflower)" becomes ["Oil ", "palm", " sunflower"].
     """
 
     parts = []
@@ -254,11 +243,9 @@ def extract_declared_terms(contains_statements: List[str]) -> List[str]:
 
 def singular_forms(word: str) -> List[str]:
     """
-    Possible singular forms of a word, original first.
+    Possible singular forms of a word
 
-    Candidates are only used for lookups, so a wrong one (e.g. "molasse")
-    simply fails to match. A missed match is the dangerous outcome, so this
-    errs on the side of generating too many.
+    only used for lookups
     """
 
     forms = [word]
@@ -280,7 +267,7 @@ def candidate_forms(term: str) -> List[str]:
 
     "sesame seeds" -> ["sesame seeds", "sesame seed", "sesame", "seeds", "seed"]
 
-    Whole words only, never substrings, so "coconut" does not produce "nut".
+    Whole words only, not substrings, so "coconut" does not produce "nut".
     Only the last word of a phrase is made singular, as that is the noun.
     """
 
@@ -310,10 +297,9 @@ def find_low_conf_ingredients(
     low_conf_words: List[str],
 ) -> List[str]:
     """
-    Returns the ingredients containing at least one low-confidence word.
+    Returns ingredients containing at least one low-confidence word.
 
-    Whole-word matching is used, not substrings, so 'oil' does not
-    match 'boil'. Over-flagging is the safe direction here.
+    Whole-word matching is used, not substrings
     """
 
     low_set = set()
