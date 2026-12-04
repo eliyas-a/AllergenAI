@@ -10,8 +10,8 @@ from preprocessing import preprocess_image, TEST_IMAGE
 
 ### CONSTANTS ###
 
-MEAN_CONF_THRESHOLD = 50.0
-WORD_CONF_THRESHOLD = 40.0
+MEAN_CONF_THRESHOLD = 20.0
+WORD_CONF_THRESHOLD = 20.0
 TESSERACT_CONFIG = "--oem 3 --psm 6"
 
 # Failure reason codes
@@ -24,11 +24,16 @@ REASON_LOW_CONFIDENCE = "LOW_CONFIDENCE"
 REASON_NO_INGREDIENTS = "NO_INGREDIENTS_FOUND"
 
 # Matches an ingredients heading at the beginning of a line.
+_HEADER = r"[il1|]ngr.dients?(?:\s*/\s*[il1|]ngr.dients?)?"
+
 INGREDIENTS_PATTERN = re.compile(
-    r"^[ \t]*[^\w\s]{0,3}[ \t]*ingredients\b\s*:?\s*",
+    rf"(?:^[ \t]*[^\w\s]{{0,3}}[ \t]*{_HEADER}\b\s*:?" 
+    rf"|(?<![a-z]){_HEADER}\s*:)"
+    r"\s*",
     re.IGNORECASE | re.MULTILINE,
 )
 
+_HEADER = r"[il1|]ngr.dients?(?:\s*/\s*[il1|]ngr.dients?)?"
 
 # Matches common trace/allergen advisory formulations.
 TRACE_PATTERN = re.compile(
@@ -400,8 +405,7 @@ if __name__ == "__main__":
         print(f"Reason: {result.reason}")
         print(f"Mean confidence: {result.mean_confidence:.1f}")
         print(f"Low confidence words: {result.has_low_conf}")
-        print(f"Ingredients: {result.ingredients}")
-        print(f"Low-confidence ingredients: {result.low_conf_ingredients}")
+        print(f"Ingredients: {result.ingredients_text}")
         print(f"Trace statements: {result.trace_statements}")
 
     except FileNotFoundError:
