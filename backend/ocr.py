@@ -24,8 +24,6 @@ REASON_LOW_CONFIDENCE = "LOW_CONFIDENCE"
 REASON_NO_INGREDIENTS = "NO_INGREDIENTS_FOUND"
 
 # Matches an ingredients heading at the beginning of a line.
-# The colon is optional, but the line anchor prevents phrases such as
-# "see ingredients in bold" from being mistaken for a heading.
 INGREDIENTS_PATTERN = re.compile(
     r"^[ \t]*[^\w\s]{0,3}[ \t]*ingredients\b\s*:?\s*",
     re.IGNORECASE | re.MULTILINE,
@@ -52,9 +50,7 @@ TRACE_PATTERN = re.compile(
 )
 
 
-# Section headings that indicate the ingredients list has finished.
-# Anchoring these to the beginning of a line prevents ordinary ingredient
-# text from being mistaken for a new section.
+# Section headings that indicate ingredients list has finished
 END_PATTERN = re.compile(
     r"^[ \t]*("
     r"nutrition\w*"
@@ -160,11 +156,9 @@ def extract_tokens(image: np.ndarray) -> List[Token]:
 
 def build_text_with_spans(tokens: List[Token]):
     """
-    Reconstructs the OCR text and records the character positions
-    occupied by each token.
+    Reconstructs OCR text and records the character positions occupied by each token.
 
-    The spans allow confidence scores to be associated with the
-    ingredients and trace sections rather than unrelated text.
+    Allows confidence scores to be associated with ingredients and trace sections rather than unrelated text
     """
 
     parts = []
