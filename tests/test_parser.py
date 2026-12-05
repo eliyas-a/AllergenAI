@@ -1,7 +1,12 @@
 import pytest
 
-from parser import candidate_forms, clean_ingredients, extract_trace_terms, normalise_term
-
+from parser import (
+    candidate_forms,
+    clean_ingredients,
+    extract_trace_terms,
+    find_low_conf_ingredients,
+    normalise_term,
+)
 
 @pytest.mark.parametrize("raw, expected", [
     ("Wheat Flour", "wheat flour"),
@@ -37,3 +42,8 @@ def test_candidate_forms_whole_words_only():
     # "coconut" must never produce "nut" (substring matching would cause false alarms)
     assert "nut" not in candidate_forms("coconut")
     assert "sesame" in candidate_forms("sesame seeds")
+
+def test_low_conf_matches_whole_words_only():
+    # "oil" must flag "olive oil" but not "boil in bag rice"
+    ingredients = ["olive oil", "boil in bag rice"]
+    assert find_low_conf_ingredients(ingredients, ["oil"]) == ["olive oil"]
