@@ -12,7 +12,7 @@ from preprocessing import preprocess_image, TEST_IMAGE
 
 MEAN_CONF_THRESHOLD = 20.0
 WORD_CONF_THRESHOLD = 20.0
-TESSERACT_CONFIG = "--oem 3 --psm 6"
+TESSERACT_CONFIG = "--oem 3 --psm 4"
 
 # Failure reason codes
 REASON_TESSERACT_MISSING = "TESSERACT_NOT_FOUND"
@@ -33,12 +33,15 @@ INGREDIENTS_PATTERN = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
-_HEADER = r"[il1|]ngr.dients?(?:\s*/\s*[il1|]ngr.dients?)?"
+LOOSE_HEADER = re.compile(
+    r"[il1|]ngr\w{0,8}(?:\s*/\s*[il1|]ngr\w{0,8})?\s*[:;.]?\s*",
+    re.IGNORECASE,
+)
 
 # Matches common trace/allergen advisory formulations.
 TRACE_PATTERN = re.compile(
     r"\b("
-    r"may\s+(?:also\s+)?contain"
+    r"may\s+(?:also\s+)?con\w*"          # loosened: matches "contain", "contains", "conta"
     r"|traces?\s+of"
     r"|produced\s+in\s+a\s+(?:factory|facility)\s+"
     r"that\s+(?:also\s+)?handles"
@@ -50,7 +53,7 @@ TRACE_PATTERN = re.compile(
     r"that\s+(?:also\s+)?processes"
     r"|manufactured\s+on\s+(?:shared\s+)?equipment"
     r"|produced\s+on\s+(?:shared\s+)?equipment"
-    r")\b[^.]*\.?",
+    r")\b[^.]{0,200}\.?",                  # capped, so it can't swallow the whole label
     re.IGNORECASE,
 )
 
@@ -78,7 +81,9 @@ CONTAINS_PATTERN = re.compile(r"\bcontains\s*:\s*([^.\n]*)", re.IGNORECASE)
 # Non-ingredient phrases that OCR may leave on the same line as the list.
 INLINE_END_PATTERN = re.compile(
     r"\b(?:store\s+in|best\s+before|use\s+by|manufactured\s+by"
-    r"|keep\s+(?:in|refrigerated|cool|dry))\b",
+    r"|keep\s+(?:in|refrigerated|cool|dry)"
+    r"|nutri\w*|valeurs|energy|[ée]nergie"
+    r"|suresnes|cedex)\b",
     re.IGNORECASE,
 )
 
@@ -204,8 +209,8 @@ def parse_text_with_ranges(text: str):
     contains_statements = []
     relevant_ranges = []
 
-    header = INGREDIENTS_PATTERN.search(text)
-
+    header = INGREDIENTS_PATTERN.search(text) or LOOSE_HEADER.search(text)
+    
     if header:
         start = header.end()
         end = len(text)
@@ -224,6 +229,10 @@ def parse_text_with_ranges(text: str):
             relevant_ranges.append(
                 (actual_start, actual_start + len(ingredients_text))
             )
+
+    if not ingredients_text:
+        ingredients_text = text.strip()
+        relevant_ranges.append((0, len(text)))
 
     for match in TRACE_PATTERN.finditer(text):
         statement = cut_at_section_end(match.group(0))
