@@ -1,5 +1,8 @@
+from fastapi import FastAPI, File, UploadFile, Request
+
 from ocr import REASON_NO_INGREDIENTS
 from parser import parse_ocr_result, find_low_conf_ingredients
+from db import init_db, get_profile, add_allergen, remove_allergen, clean_name
 
 import shutil
 from dataclasses import asdict
@@ -18,6 +21,7 @@ pytesseract.pytesseract.tesseract_cmd = tesseract_path
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 app = FastAPI()
+init_db()
 
 # What the user sees for each failure reason that run_ocr can return
 ERROR_MESSAGES = {
@@ -42,6 +46,46 @@ def error_response(code: str, message: str, status: int = 400):
         content={"success": False, "error": {"code": code, "message": message}},
     )
 
+@app.get("/api/profile")
+def read_profile():
+    return {"success": True, "allergens": get_profile()}
+
+
+@app.post("/api/profile")
+async def create_allergen(request: Request):
+    # Parsed by hand so every error uses our one error shape
+    try:
+        body = await request.json()
+    except Exception:
+        return error_response("INVALID_BODY", "Request body must be JSON.")
+
+    if not isinstance(body, dict):
+        return error_response("INVALID_BODY", "Request body must be a JSON object.")
+
+    name = body.get("name")
+    is_custom = body.get("is_custom", False)
+
+    if not isinstance(name, str) or not clean_name(name):
+        return error_response(
+            "INVALID_NAME", "Enter a name between 1 and 50 characters."
+        )
+    if not isinstance(is_custom, bool):
+        return error_response("INVALID_BODY", "is_custom must be true or false.")
+
+    if not add_allergen(name, is_custom):
+        return error_response(
+            "DUPLICATE", f"'{clean_name(name)}' is already in your profile.", 409
+        )
+
+    return {"success": True, "allergens": get_profile()}
+
+
+@app.delete("/api/profile/{name}")
+def delete_allergen(name: str):
+    if not remove_allergen(name):
+        return error_response("NOT_FOUND", "That allergen isn't in your profile.", 404)
+
+    return {"success": True, "allergens": get_profile()}
 
 @app.get("/", include_in_schema=False)
 def index():

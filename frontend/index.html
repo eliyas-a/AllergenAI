@@ -4,17 +4,86 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AllergenAI</title>
+  <style>
+    body { font-family: sans-serif; font-size: 18px; max-width: 600px; margin: auto; padding: 16px; }
+    button, input { font-size: 16px; padding: 8px; }
+    li { margin: 6px 0; }
+    .error { color: #b00020; }
+  </style>
 </head>
-<body style="font-family: sans-serif; font-size: 18px; max-width: 600px; margin: auto; padding: 16px;">
+<body>
   <h1>AllergenAI</h1>
 
-  <input id="file" type="file" accept="image/*" capture="environment">
-  <button id="scan">Scan label</button>
+  <h2>My allergens</h2>
+  <input id="name" list="standard" maxlength="50" placeholder="Type or pick an allergen">
+  <button id="add">Add</button>
+  <datalist id="standard"></datalist>
+  <p id="profile-message"></p>
+  <ul id="profile-list"></ul>
 
+  <h2>Scan a label</h2>
+  <input id="file" type="file" accept="image/*" capture="environment">
+  <button id="scan">Scan</button>
   <p id="message"></p>
   <pre id="result" style="white-space: pre-wrap;"></pre>
 
   <script>
+    // Must match the canonical names in the synonyms table
+    const STANDARD = ["celery", "crustaceans", "eggs", "fish", "gluten", "lupin", "milk",
+      "molluscs", "mustard", "peanuts", "sesame", "soya", "sulphites", "tree nuts"];
+
+    const nameBox = document.getElementById("name");
+    const profileMessage = document.getElementById("profile-message");
+    const profileList = document.getElementById("profile-list");
+
+    for (const name of STANDARD) {
+      const option = document.createElement("option");
+      option.value = name;
+      document.getElementById("standard").appendChild(option);
+    }
+
+    async function profileRequest(url, options) {
+      try {
+        const response = await fetch(url, options);
+        const data = await response.json();
+        profileMessage.textContent = data.success ? "" : data.error.message;
+        profileMessage.className = data.success ? "" : "error";
+        if (data.success) showProfile(data.allergens);
+      } catch (err) {
+        profileMessage.textContent = "Couldn't reach the server.";
+        profileMessage.className = "error";
+      }
+    }
+
+    function showProfile(allergens) {
+      profileList.replaceChildren();
+      for (const item of allergens) {
+        const li = document.createElement("li");
+        li.textContent = item.name + (item.is_custom ? " (custom) " : " ");   // textContent, never innerHTML
+
+        const remove = document.createElement("button");
+        remove.textContent = "Remove";
+        remove.onclick = () =>
+          profileRequest("/api/profile/" + encodeURIComponent(item.name), { method: "DELETE" });
+
+        li.appendChild(remove);
+        profileList.appendChild(li);
+      }
+    }
+
+    document.getElementById("add").onclick = () => {
+      const name = nameBox.value.trim().toLowerCase();
+      profileRequest("/api/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name, is_custom: !STANDARD.includes(name) }),
+      });
+      nameBox.value = "";
+    };
+
+    profileRequest("/api/profile", { method: "GET" });
+
+    // ---- Scan ----
     document.getElementById("scan").onclick = async () => {
       const file = document.getElementById("file").files[0];
       const message = document.getElementById("message");
