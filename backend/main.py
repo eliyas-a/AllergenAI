@@ -1,24 +1,17 @@
-from fastapi import FastAPI, File, UploadFile, Request
-
 import base64
-import cv2
-from preprocessing import preprocess_image
-
-from db import clear_profile
-
-from ocr import REASON_NO_INGREDIENTS
-from parser import parse_ocr_result, find_low_conf_ingredients
-from db import init_db, get_profile, add_allergen, remove_allergen, clean_name
-
 import shutil
-from dataclasses import asdict
 from pathlib import Path
 
+import cv2
 import pytesseract
-from fastapi import FastAPI, File, UploadFile
+from fastapi import FastAPI, File, UploadFile, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from ocr import run_ocr
+from preprocessing import preprocess_image
+from ocr import run_ocr, REASON_NO_INGREDIENTS
+from parser import parse_ocr_result
+from classifier import classify, ResultTier
+from db import init_db, get_profile, add_allergen, remove_allergen, clear_profile, clean_name
 
 # Locate the Tesseract binary on PATH
 tesseract_path = shutil.which("tesseract") or "/usr/bin/tesseract"
@@ -29,7 +22,7 @@ FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 app = FastAPI()
 init_db()
 
-# What the user sees for each failure reason that run_ocr can return
+# What the user sees for each failure reason
 ERROR_MESSAGES = {
     "NO_IMAGE": "No image was received. Please choose a photo.",
     "INVALID_IMAGE_DECODE": "That file couldn't be read as an image. Please upload a JPG or PNG.",
@@ -42,6 +35,9 @@ ERROR_MESSAGES = {
     "OCR_OUTPUT_INVALID": "The text reader gave an unexpected result. Please retake the photo.",
     "OCR_UNEXPECTED_ERROR": "Something unexpected went wrong. Please try again.",
     "EMPTY_INPUT": "No image was received. Please choose a photo.",
+    "EMPTY_PROFILE": "Add at least one allergen to your profile before scanning.",
+    "PRODUCT_NOT_FOUND": "That product wasn't recognised. Try scanning the ingredients label instead.",
+    "CLASSIFIER_ERROR": "Couldn't check this label against your allergens. Please try again.",
 }
 
 
@@ -60,6 +56,7 @@ def preprocessed_preview(image_bytes: bytes) -> str | None:
         return None
     ok, png = cv2.imencode(".png", pre.image)
     return base64.b64encode(png.tobytes()).decode("ascii") if ok else None
+
 
 @app.get("/api/profile")
 def read_profile():
@@ -102,10 +99,12 @@ def delete_allergen(name: str):
 
     return {"success": True, "allergens": get_profile()}
 
+
 @app.delete("/api/profile")
 def reset_profile():
     clear_profile()
     return {"success": True, "allergens": []}
+
 
 @app.get("/", include_in_schema=False)
 def index():
@@ -116,7 +115,6 @@ def index():
 def health_check():
     return {
         "status": "online",
-
         "tesseract_version": str(pytesseract.get_tesseract_version()),
         "binary_path": tesseract_path,
     }
@@ -132,7 +130,7 @@ def scan(file: UploadFile | None = File(None)):
         return error_response("EMPTY_FILE", "The uploaded file is empty.")
 
     preview = {"preprocessed_image": preprocessed_preview(image_bytes)}
-        
+
     result = run_ocr(image_bytes)
 
     if not result.success:
@@ -151,8 +149,20 @@ def scan(file: UploadFile | None = File(None)):
             extra=preview,
         )
 
+    profile = [item["name"] for item in get_profile()]
+    classification = classify(parsed, profile, result.low_conf_words)
+
+    if classification.tier == ResultTier.ERROR:
+        return error_response(
+            classification.reason,
+            ERROR_MESSAGES[classification.reason],
+            422,
+            extra=preview,
+        )
+
     return {
         "success": True,
+        "classification": classification.to_dict(),
         "raw_text": result.raw_text,
         "preprocessed_image": preview["preprocessed_image"],
         "mean_confidence": result.mean_confidence,
@@ -161,7 +171,5 @@ def scan(file: UploadFile | None = File(None)):
         "ingredients": parsed.ingredients,
         "trace_terms": parsed.trace_terms,
         "declared_terms": parsed.declared_terms,
-        "low_conf_ingredients": find_low_conf_ingredients(
-            parsed.ingredients, result.low_conf_words
-        ),
+        "low_conf_ingredients": classification.low_conf_ingredients,
     }

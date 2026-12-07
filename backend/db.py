@@ -76,6 +76,17 @@ def lookup_synonym(term: str) -> list[str]:
         ).fetchall()
         return [r["canonical"] for r in rows]
 
+def get_synonym_terms(canonical: str) -> list[str]:
+    """Every term that maps to this allergen ([] if none, e.g. custom ones)."""
+    cleaned = clean_name(canonical)
+    if not cleaned:
+        return []
+
+    with closing(get_connection()) as conn:
+        rows = conn.execute(
+            "SELECT term FROM synonyms WHERE canonical = ?", (cleaned,)
+        ).fetchall()
+        return [r["term"] for r in rows]
 
 def lookup_contained(text: str, min_length: int = 5) -> list[tuple[str, str]]:
     """
