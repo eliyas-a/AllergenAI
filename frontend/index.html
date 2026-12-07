@@ -20,12 +20,14 @@
   <datalist id="standard"></datalist>
   <p id="profile-message"></p>
   <ul id="profile-list"></ul>
+  <button id="clear">Clear all</button>
 
   <h2>Scan a label</h2>
   <input id="file" type="file" accept="image/*" capture="environment">
   <button id="scan">Scan</button>
   <p id="message"></p>
   <pre id="result" style="white-space: pre-wrap;"></pre>
+  <div id="preview-box"></div>
 
   <script>
     // Must match the canonical names in the synonyms table
@@ -81,6 +83,9 @@
       nameBox.value = "";
     };
 
+    document.getElementById("clear").onclick = () =>
+      profileRequest("/api/profile", { method: "DELETE" });
+
     profileRequest("/api/profile", { method: "GET" });
 
     // ---- Scan ----
@@ -89,6 +94,21 @@
       const message = document.getElementById("message");
       const result = document.getElementById("result");
       result.textContent = "";
+
+      const previewBox = document.getElementById("preview-box");
+      function showPreview(data) {
+        previewBox.replaceChildren();
+        if (!data.preprocessed_image) return;
+        const heading = document.createElement("h3");
+        heading.textContent = "Preprocessed image (sent to OCR)";
+        const pic = new Image();
+        pic.alt = "Preprocessed label";
+        pic.style.maxWidth = "100%";
+        pic.style.border = "1px solid #ccc";
+        pic.src = "data:image/png;base64," + data.preprocessed_image;
+        previewBox.append(heading, pic);
+      }
+      showPreview({});
 
       if (!file) { message.textContent = "Please choose a photo first."; return; }
 
@@ -99,6 +119,9 @@
       try {
         const response = await fetch("/api/scan", { method: "POST", body: formData });
         const data = await response.json();
+        
+        showPreview(data);
+
         if (data.success) {
           message.textContent = "Mean confidence: " + data.mean_confidence.toFixed(1);
           result.textContent = data.raw_text;

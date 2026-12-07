@@ -94,3 +94,7 @@ def lookup_contained(text: str, min_length: int = 5) -> list[tuple[str, str]]:
             (min_length, cleaned),
         ).fetchall()
         return [(r["term"], r["canonical"]) for r in rows]
+
+def clear_profile() -> None:
+    with closing(get_connection()) as conn, conn:
+        conn.execute("DELETE FROM user_allergens")

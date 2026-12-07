@@ -175,14 +175,9 @@ def remove_specks(binary_image: np.ndarray) -> np.ndarray:
         connectivity=8
     )
 
-    cleaned = np.zeros_like(inverted)
-
-    for label in range(1, count):
-
-        area = stats[label, cv2.CC_STAT_AREA]
-
-        if area >= MIN_COMPONENT_AREA:
-            cleaned[labels == label] = 255
+    keep = stats[:, cv2.CC_STAT_AREA] >= MIN_COMPONENT_AREA
+    keep[0] = False     
+    cleaned = np.where(keep[labels], 255, 0).astype(np.uint8)
 
     return cv2.bitwise_not(cleaned)
 

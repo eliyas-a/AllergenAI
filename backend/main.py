@@ -1,5 +1,11 @@
 from fastapi import FastAPI, File, UploadFile, Request
 
+import base64
+import cv2
+from preprocessing import preprocess_image
+
+from db import clear_profile
+
 from ocr import REASON_NO_INGREDIENTS
 from parser import parse_ocr_result, find_low_conf_ingredients
 from db import init_db, get_profile, add_allergen, remove_allergen, clean_name
@@ -39,12 +45,21 @@ ERROR_MESSAGES = {
 }
 
 
-def error_response(code: str, message: str, status: int = 400):
+def error_response(code: str, message: str, status: int = 400, extra: dict | None = None):
     """One error shape for everything: {"success": false, "error": {...}}"""
-    return JSONResponse(
-        status_code=status,
-        content={"success": False, "error": {"code": code, "message": message}},
-    )
+    content = {"success": False, "error": {"code": code, "message": message}}
+    if extra:
+        content.update(extra)
+    return JSONResponse(status_code=status, content=content)
+
+
+def preprocessed_preview(image_bytes: bytes) -> str | None:
+    """Returns the preprocessed image as base64 PNG for the test page, or None."""
+    pre = preprocess_image(image_bytes)
+    if not pre.success or pre.image is None:
+        return None
+    ok, png = cv2.imencode(".png", pre.image)
+    return base64.b64encode(png.tobytes()).decode("ascii") if ok else None
 
 @app.get("/api/profile")
 def read_profile():
@@ -87,6 +102,11 @@ def delete_allergen(name: str):
 
     return {"success": True, "allergens": get_profile()}
 
+@app.delete("/api/profile")
+def reset_profile():
+    clear_profile()
+    return {"success": True, "allergens": []}
+
 @app.get("/", include_in_schema=False)
 def index():
     return FileResponse(FRONTEND_DIR / "index.html")
@@ -111,12 +131,14 @@ def scan(file: UploadFile | None = File(None)):
     if not image_bytes:
         return error_response("EMPTY_FILE", "The uploaded file is empty.")
 
+    preview = {"preprocessed_image": preprocessed_preview(image_bytes)}
+        
     result = run_ocr(image_bytes)
 
     if not result.success:
         code = (result.reason or "UNKNOWN").split(":")[0]
         message = ERROR_MESSAGES.get(code, "Something went wrong reading that image.")
-        return error_response(code, message, 422)
+        return error_response(code, message, 422, extra=preview)
 
     parsed = parse_ocr_result(result)
 
@@ -126,11 +148,13 @@ def scan(file: UploadFile | None = File(None)):
             REASON_NO_INGREDIENTS,
             ERROR_MESSAGES[REASON_NO_INGREDIENTS],
             422,
+            extra=preview,
         )
 
     return {
         "success": True,
         "raw_text": result.raw_text,
+        "preprocessed_image": preview["preprocessed_image"],
         "mean_confidence": result.mean_confidence,
         "has_low_conf": result.has_low_conf,
         "low_conf_words": result.low_conf_words,
