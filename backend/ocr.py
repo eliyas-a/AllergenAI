@@ -34,14 +34,16 @@ INGREDIENTS_PATTERN = re.compile(
 )
 
 LOOSE_HEADER = re.compile(
-    r"[il1|]ngr\w{0,8}(?:\s*/\s*[il1|]ngr\w{0,8})?\s*[:;.]?\s*",
-    re.IGNORECASE,
+    r"(?:^[ \t]*[^\w\s]{0,3}[ \t]*[il1|]ngr\w{0,8}\b" 
+    r"|(?<![a-z])[il1|]ngr\w{0,8}\s*[:;])"
+    r"(?:\s*/\s*[il1|]ngr\w{0,8})?\s*[:;.]?\s*",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 # Matches common trace/allergen advisory formulations.
 TRACE_PATTERN = re.compile(
     r"\b("
-    r"may\s+(?:also\s+)?con\w*"          # loosened: matches "contain", "contains", "conta"
+    r"may[\s,]+(?:also\s+)?con\w*"
     r"|traces?\s+of"
     r"|produced\s+in\s+a\s+(?:factory|facility)\s+"
     r"that\s+(?:also\s+)?handles"
@@ -98,6 +100,9 @@ class Token:
     confidence: float
     is_low_conf: bool
     line_id: tuple
+    top: int = 0
+    left: int = 0
+    height: int = 0
 
 
 @dataclass
@@ -156,6 +161,10 @@ def extract_tokens(image: np.ndarray) -> List[Token]:
                     confidence=confidence,
                     is_low_conf=confidence < WORD_CONF_THRESHOLD,
                     line_id=line_id,
+
+                    top=data["top"][i],
+                    left=data["left"][i],
+                    height=data["height"][i],
                 )
             )
 
@@ -163,6 +172,29 @@ def extract_tokens(image: np.ndarray) -> List[Token]:
 
 
 ### TEXT RECONSTRUCTION ###
+
+def regroup_by_position(tokens: List[Token]) -> List[Token]:
+    """Puts words into visual lines (top to bottom, left to right), ignoring Tesseract's block order."""
+    if not tokens:
+        return tokens
+
+    heights = sorted(t.height for t in tokens)
+    tolerance = max(heights[len(heights) // 2] * 0.6, 1)   # 0.6 x median word height
+
+    lines = []   # each: [centre_y, [tokens]]
+    for token in sorted(tokens, key=lambda t: t.top + t.height / 2):
+        centre = token.top + token.height / 2
+        if lines and abs(centre - lines[-1][0]) <= tolerance:
+            lines[-1][1].append(token)
+        else:
+            lines.append([centre, [token]])
+
+    ordered = []
+    for index, (_, line_tokens) in enumerate(lines):
+        for token in sorted(line_tokens, key=lambda t: t.left):
+            token.line_id = (0, 0, index)
+            ordered.append(token)
+    return ordered
 
 def build_text_with_spans(tokens: List[Token]):
     """
@@ -331,6 +363,8 @@ def _run_ocr_pipeline(image_bytes: bytes) -> OCRScanResult:
         return OCRScanResult(success=False, reason=prep.reason)
 
     tokens = extract_tokens(prep.image)
+
+    tokens = regroup_by_position(tokens)
 
     if not tokens:
         return OCRScanResult(success=False, reason=REASON_NO_TEXT)

@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from enum import Enum
@@ -34,6 +35,9 @@ REASON_LOW_CONFIDENCE = "LOW_CONFIDENCE"       # used with UNCERTAIN
 # count as a possible misread. 0.75 lets "sesme" match "sesame" (0.91)
 # but not unrelated words like "milk" vs "chicken".
 SIMILARITY_CUTOFF = 0.75
+
+FUZZY_CUTOFF = 0.8
+MIN_FUZZY_LENGTH = 5 
 
 # Where a term came from on the label
 SOURCE_INGREDIENTS = "ingredients"
@@ -93,6 +97,27 @@ def default_terms_for(canonical: str) -> List[str]:
 
     return get_synonym_terms(canonical)
 
+def _looks_like(part: str, ref: str, cutoff: float = SIMILARITY_CUTOFF) -> bool:
+    """True if a word resembles an allergen term, even when glued to another word."""
+    if SequenceMatcher(None, part, ref).ratio() >= cutoff:
+        return True
+    n = len(ref)
+    return any(
+        SequenceMatcher(None, part[i:i + n], ref).ratio() >= cutoff
+        for i in range(len(part) - n + 1)
+    )
+
+
+def fuzzy_match_term(term: str, profile_keys: dict) -> List[tuple]:
+    """Possible allergen hits for a misread word in a trace or Contains statement."""
+    folded = unicodedata.normalize("NFKD", term).encode("ascii", "ignore").decode()
+    hits = []
+    for part in re.findall(r"[a-z]{4,}", folded.lower()):
+        for key, allergen in profile_keys.items():
+            if len(key) >= MIN_FUZZY_LENGTH and _looks_like(part, key, FUZZY_CUTOFF):
+                hits.append((allergen, "fuzzy"))
+    return list(dict.fromkeys(hits))
+
 
 def could_be_allergen(low_conf_words: List[str], profile: List[str],
                       terms_for: Callable) -> bool:
@@ -112,20 +137,22 @@ def could_be_allergen(low_conf_words: List[str], profile: List[str],
                     return True
     return False
 
-
-def build_profile_keys(profile: List[str]) -> dict:
+def build_profile_keys(profile: List[str], lookup: Callable = default_lookup) -> dict:
     """
-    Maps every normalised/singular form of each profile allergen back to it.
-    "Peanuts" -> {"peanuts": "peanuts", "peanut": "peanuts"}
+    Maps every form of each profile allergen back to it, including the
+    standard names it is a synonym for. "soy" -> {"soy", "soya"} -> "soy"
     """
 
     keys = {}
     for allergen in profile:
         clean = normalise_term(allergen)
-        for form in singular_forms(clean) if clean else []:
-            keys[form] = clean
+        if not clean:
+            continue
+        names = [clean] + [normalise_term(c) for c in lookup(clean)]
+        for name in names:
+            for form in singular_forms(name):
+                keys[form] = clean
     return keys
-
 
 def match_term(term: str, profile_keys: dict, lookup: Callable) -> List[tuple]:
     """
@@ -202,7 +229,10 @@ def classify(
 
         for source, terms in sources:
             for term in terms:
-                for allergen, method in match_term(term, profile_keys, lookup):
+                found = match_term(term, profile_keys, lookup)
+                if source != SOURCE_INGREDIENTS:
+                    found = list(dict.fromkeys(found + fuzzy_match_term(term, profile_keys)))
+                for allergen, method in found:
                     matches.append(Match(allergen, term, source, method))
 
         possible_misread = could_be_allergen(low_conf_words, profile, terms_for)
@@ -240,3 +270,27 @@ def classify(
             parsed.ingredients, list(low_conf_words)
         ),
     )
+
+STANDARD_ALLERGENS = [
+    "celery", "crustaceans", "eggs", "fish", "gluten", "lupin", "milk",
+    "molluscs", "mustard", "peanuts", "sesame", "soya", "sulphites", "tree nuts",
+]
+
+
+def label_allergens(parsed, lookup: Callable = default_lookup) -> dict:
+    """Every standard allergen found on the label, whether or not it is in the profile."""
+
+    # no_synonyms: the 14 names only, so e.g. "legumes" is not treated as soya
+    keys = build_profile_keys(STANDARD_ALLERGENS, lambda term: [])
+
+    def found(terms):
+        names = set()
+        for term in terms:
+            for allergen, _method in match_term(term, keys, lookup):
+                names.add(allergen)
+        return names
+
+    contains = found(parsed.ingredients) | found(parsed.declared_terms)
+    may_contain = found(parsed.trace_terms) - contains
+
+    return {"contains": sorted(contains), "may_contain": sorted(may_contain)}

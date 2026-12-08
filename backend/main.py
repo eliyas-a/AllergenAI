@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from preprocessing import preprocess_image
 from ocr import run_ocr, REASON_NO_INGREDIENTS
 from parser import parse_ocr_result
-from classifier import classify, ResultTier
+from classifier import classify, label_allergens, ResultTier
 from db import init_db, get_profile, add_allergen, remove_allergen, clear_profile, clean_name
 
 # Locate the Tesseract binary on PATH
@@ -140,6 +140,10 @@ def scan(file: UploadFile | None = File(None)):
 
     parsed = parse_ocr_result(result)
 
+    print("INGREDIENTS:", parsed.ingredients)
+    print("DECLARED:", parsed.declared_terms)
+    print("TRACE:", parsed.trace_terms)
+
     # An empty term list must never reach the classifier as "no allergens".
     if not parsed.ingredients:
         return error_response(
@@ -152,6 +156,11 @@ def scan(file: UploadFile | None = File(None)):
     profile = [item["name"] for item in get_profile()]
     classification = classify(parsed, profile, result.low_conf_words)
 
+    try:
+        on_label = label_allergens(parsed)
+    except Exception:
+        on_label = None
+
     if classification.tier == ResultTier.ERROR:
         return error_response(
             classification.reason,
@@ -163,6 +172,7 @@ def scan(file: UploadFile | None = File(None)):
     return {
         "success": True,
         "classification": classification.to_dict(),
+        "label_allergens": on_label,
         "raw_text": result.raw_text,
         "preprocessed_image": preview["preprocessed_image"],
         "mean_confidence": result.mean_confidence,

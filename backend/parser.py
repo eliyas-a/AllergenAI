@@ -19,14 +19,14 @@ CLOSING_BRACKETS = ")]}"
 
 # Separators between terms
 SPLIT_PATTERN = re.compile(
-    r"\s*(?:,|;|:|\band/or\b|\band\b|\bor\b|/|&|\.(?=\s|$))\s*",
+    r"\s*(?:,|;|:|\band/or\b|\band\b|\bor\b|/|&|[¥<>]|\.(?=\s|$))\s*",
     re.IGNORECASE,
 )
 
 # cuts lead-in phrases at the start of a trace statement
 TRACE_LEAD_IN_PATTERN = re.compile(
     r"^\s*(?:"
-    r"may\s+(?:also\s+)?contains?"
+    r"may[\s,]+(?:also\s+)?contains?"
     r"|traces?\s+of"
     r"|(?:produced|made|manufactured)\s+in\s+a\s+(?:factory|facility)"
     r"\s+that\s+(?:also\s+)?(?:handles|processes|uses)"
