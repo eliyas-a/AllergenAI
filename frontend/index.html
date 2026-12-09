@@ -9,6 +9,11 @@
     button, input { font-size: 16px; padding: 8px; }
     li { margin: 6px 0; }
     .error { color: #b00020; }
+    #tier { padding: 12px; font-weight: bold; display: none; }
+    #tier summary { cursor: pointer; }
+    #tier.plain summary { cursor: default; list-style: none; }
+    #tier.plain summary::-webkit-details-marker { display: none; }
+    #hard-box { padding: 12px; margin-top: 8px; background: #616161; color: #fff; display: none; }
   </style>
 </head>
 <body>
@@ -26,6 +31,14 @@
   <input id="file" type="file" accept="image/*" capture="environment">
   <button id="scan">Scan</button>
   <p id="message"></p>
+
+  <details id="tier">
+    <summary id="tier-title"></summary>
+    <p id="tier-contains"></p>
+    <p id="tier-may"></p>
+  </details>
+  <div id="hard-box"></div>
+
   <div id="preview-box"></div>
   <pre id="result" style="white-space: pre-wrap;"></pre>
 
@@ -89,6 +102,54 @@
     profileRequest("/api/profile", { method: "GET" });
 
     // ---- Scan ----
+
+    const TIER_COLOURS = {
+      CONTAINS: "#C62828", MAY_CONTAIN: "#D68C1E", SAFE: "#2E7D32", UNCERTAIN: "#455A64",
+    };
+    const MAX_HARD_SHOWN = 5;
+
+    const tierBox = document.getElementById("tier");
+    const tierTitle = document.getElementById("tier-title");
+    const hardBox = document.getElementById("hard-box");
+
+    function showTier(c, onLabel) {
+      tierBox.style.display = "none";
+      hardBox.style.display = "none";
+      if (!c) return;
+
+      // Only Contains and May Contain get a dropdown
+      const hasList = c.tier === "CONTAINS" || c.tier === "MAY_CONTAIN";
+      tierBox.open = false;
+      tierBox.classList.toggle("plain", !hasList);
+
+      let title = c.label;
+      if (c.tier === "CONTAINS") title += ": " + c.contains.join(", ");
+      if (c.tier === "MAY_CONTAIN") title += ": " + c.may_contain.join(", ");
+      tierTitle.textContent = title;   // textContent, never innerHTML
+
+      // Dropdown: everything on the label, plus anything from the user's own profile
+      const contains = [...new Set([...(onLabel ? onLabel.contains : []), ...c.contains])].sort();
+      const may = [...new Set([...(onLabel ? onLabel.may_contain : []), ...c.may_contain])]
+        .filter(a => !contains.includes(a)).sort();
+
+      document.getElementById("tier-contains").textContent =
+        hasList ? "Contains: " + (contains.length ? contains.join(", ") : "none found") : "";
+      document.getElementById("tier-may").textContent =
+        hasList ? "May contain: " + (may.length ? may.join(", ") : "none found") : "";
+
+      tierBox.style.background = TIER_COLOURS[c.tier];
+      tierBox.style.color = c.tier === "MAY_CONTAIN" ? "#000" : "#fff";
+      tierBox.style.display = "block";
+
+      // Grey box below the others for anything hard to read
+      const hard = c.low_conf_ingredients;
+      if (hard.length) {
+        const extra = hard.length > MAX_HARD_SHOWN ? " (+" + (hard.length - MAX_HARD_SHOWN) + " more)" : "";
+        hardBox.textContent = "Hard to read: " + hard.slice(0, MAX_HARD_SHOWN).join(", ") + extra;
+        hardBox.style.display = "block";
+      }
+    }
+
     document.getElementById("scan").onclick = async () => {
       const file = document.getElementById("file").files[0];
       const message = document.getElementById("message");
@@ -109,6 +170,7 @@
         previewBox.append(heading, pic);
       }
       showPreview({});
+      showTier(null);
 
       if (!file) { message.textContent = "Please choose a photo first."; return; }
 
@@ -119,8 +181,9 @@
       try {
         const response = await fetch("/api/scan", { method: "POST", body: formData });
         const data = await response.json();
-        
+
         showPreview(data);
+        showTier(data.classification, data.label_allergens);
 
         if (data.success) {
           message.textContent = "Mean confidence: " + data.mean_confidence.toFixed(1);
